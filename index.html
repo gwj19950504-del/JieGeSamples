@@ -338,6 +338,23 @@
       grid-column: span 2;
     }
 
+    .art-color-count {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .art-color-count .label-toggle {
+      min-height: 44px;
+      white-space: nowrap;
+    }
+
+    .art-color-count .label-toggle:has(:disabled) {
+      color: var(--muted);
+      cursor: not-allowed;
+    }
+
     .art-preview {
       min-height: 590px;
     }
@@ -1319,7 +1336,10 @@
             </div>
             <div class="field">
               <label for="artColorCount">颜色数量</label>
-              <input id="artColorCount" type="number" min="1" value="2" required>
+              <div class="art-color-count">
+                <input id="artColorCount" type="number" min="1" value="2" required>
+                <label class="label-toggle"><input id="artSimilarColors" type="checkbox" aria-describedby="artFeeNote">接近色</label>
+              </div>
             </div>
             <div class="field">
               <label for="artProject">项目</label>
@@ -1346,7 +1366,7 @@
               <input id="artCopiesPerColor" type="number" min="1" value="3" required>
             </div>
           </div>
-          <div class="art-note">片数按“颜色数量 × 每个颜色片数”计算，费用按“颜色数量 × 每个颜色费用”计算。</div>
+          <div class="art-note" id="artFeeNote">默认按颜色数量收费。两个接近色按一份收费，片数仍按两个颜色计算。</div>
         </section>
 
         <section>
@@ -1505,6 +1525,7 @@
       artDailyNo: document.querySelector("#artDailyNo"),
       artDate: document.querySelector("#artDate"),
       artColorCount: document.querySelector("#artColorCount"),
+      artSimilarColors: document.querySelector("#artSimilarColors"),
       artProject: document.querySelector("#artProject"),
       artColors: document.querySelector("#artColors"),
       artTexture: document.querySelector("#artTexture"),
@@ -2878,7 +2899,10 @@
       const miaomiaoCopies = Math.max(0, copiesPerColor - 2);
       const unitPrice = Math.max(0, Number(el.artUnitPrice.value) || 0);
       const totalPieces = colorCount * copiesPerColor;
-      const totalFee = colorCount * Math.round(unitPrice * 100) / 100;
+      el.artSimilarColors.disabled = el.artColorCount.valueAsNumber !== 2;
+      if (el.artSimilarColors.disabled) el.artSimilarColors.checked = false;
+      const billedColors = el.artSimilarColors.checked ? 1 : colorCount;
+      const totalFee = billedColors * Math.round(unitPrice * 100) / 100;
       const feeText = Number.isInteger(totalFee) ? String(totalFee) : totalFee.toFixed(2);
       const project = el.artProject.value.trim() || "连锁";
       const colors = el.artColors.value.trim();
@@ -2902,7 +2926,7 @@
 
       const monthMismatch = month !== Number(date.slice(5, 7));
       setStatus(el.artStatus, monthMismatch ? "订单月份与打样日期不一致，请核对后再复制。"
-        : `当前共 ${colorCount} 个颜色，${totalPieces} 片，费用 ${feeText} 元。`, monthMismatch);
+        : `当前共 ${colorCount} 个颜色，${totalPieces} 片，${el.artSimilarColors.checked ? "接近色按一份收费，" : ""}费用 ${feeText} 元。`, monthMismatch);
     }
 
     function clearArtContent() {
@@ -2912,6 +2936,7 @@
       el.artTexture.value = "";
       el.artTime.value = "今天";
       el.artColorCount.value = "2";
+      el.artSimilarColors.checked = false;
       el.artUnitPrice.value = "70";
       el.artCopiesPerColor.value = "3";
       updateArtPreview();
@@ -3232,6 +3257,7 @@
       el.artGlobalNo,
       el.artDailyNo,
       el.artColorCount,
+      el.artSimilarColors,
       el.artProject,
       el.artColors,
       el.artTexture,
