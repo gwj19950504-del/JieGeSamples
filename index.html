@@ -2535,7 +2535,8 @@
     function generate(options = {}) {
       const rawText = el.input.value.trim();
       const dateCode = (el.dateInput.value.trim() || getDateCode()).padStart(4, "0").slice(-4);
-      const start = Math.max(1, Math.trunc(el.startInput.valueAsNumber) || 1);
+      const keepOrder = options.keepOrder && sampleDraft?.copied;
+      const start = keepOrder ? sampleDraft.start : Math.max(1, Math.trunc(el.startInput.valueAsNumber) || 1);
       const fallbackCode = el.fallbackCode.value.trim();
 
       if (!rawText) {
@@ -2569,7 +2570,7 @@
       const labelText = getNingboLabelText();
       if (labelText) outputText += `\n\n${labelText}`;
       setSampleOutput(outputText, replacementRanges);
-      sampleDraft = { mode: activeSampleMode, dateCode, calendarDate: getLocalDateValue(), start, generatedText: el.output.value, copied: false, labelText };
+      sampleDraft = { mode: activeSampleMode, dateCode, calendarDate: getLocalDateValue(), start, generatedText: el.output.value, copied: Boolean(keepOrder), labelText };
 
       const action = "已生成预览";
       const message = warnings.length
@@ -2588,11 +2589,19 @@
 
     function handleSampleInput(event) {
       sampleInputRevision++;
+      const pasted = event.inputType === "insertFromPaste" || event.inputType === "insertFromPasteAsQuotation";
       const block = parseBlocks(el.input.value)[0];
       const name = block ? extractCustomer(block).name : "";
-      if (event?.inputType === "insertFromPaste" || name !== sampleInputName || !block) manualSampleCode = "";
+      if (pasted || name !== sampleInputName || !block) manualSampleCode = "";
       sampleInputName = name;
       updatePreview();
+      if (!pasted || !block || !el.output.value.trim() || activeToolName !== activeSampleMode) return;
+      // A direct paste takes priority over an earlier, still pending clipboard read.
+      if (pastePending) {
+        pastePending = false;
+        setClipboardFeedback(el.pasteBtn, "error", "重新粘贴");
+      }
+      return copyAndAdvance();
     }
 
     function showClipboardNotice(message) {
@@ -2635,10 +2644,10 @@
           return;
         }
         el.input.value = text;
-        handleSampleInput({ inputType: "insertFromPaste" });
         el.input.scrollTop = 0;
         setClipboardFeedback(el.pasteBtn, "success", "已粘贴");
-        showClipboardNotice("已粘贴");
+        pastePending = false;
+        return handleSampleInput({ inputType: "insertFromPaste" });
       } catch {
         if (pastePending !== request) return;
         setClipboardFeedback(el.pasteBtn, "error", "未能粘贴");
@@ -2698,7 +2707,7 @@
         if (!await writeClipboard(text)) {
           setStatus(status, "复制失败，编号未变。请重试或手动复制。", true);
           setClipboardFeedback(button, "error", "复制失败");
-          showClipboardNotice("复制失败，编号未变。");
+          showClipboardNotice(button === el.commitBtn ? "复制失败，编号未变，请点击复制重试。" : "复制失败，编号未变。");
           return;
         }
         commit();
@@ -3228,7 +3237,7 @@
       manualSampleCode = input.value;
       el.fallbackCode.value = input.value;
       syncNumberPicker();
-      updatePreview();
+      generate({ silent: true, keepOrder: true });
     }));
     el.dateInput.addEventListener("input", () => {
       updateUndoButton();
