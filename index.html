@@ -1116,7 +1116,6 @@
       textarea {
         min-height: 330px;
         padding: 16px;
-        font-size: 15px;
       }
 
       .mapping {
@@ -1191,6 +1190,8 @@
     }
     .clipboard-notice:empty { display: none; }
     @media (max-width: 720px), (pointer: coarse) {
+      /* Smaller form text causes iPhone Safari to zoom on focus. */
+      input, select, textarea { font-size: 16px; }
       .input-actions { display: flex; justify-content: flex-end; padding: 8px 16px; }
       .input-actions button { width: 132px; color: var(--accent-strong); }
       .input-actions button[data-feedback="success"],
@@ -1562,6 +1563,10 @@
     let activeToolName = null;
     let lastCopyCheckpoint = null;
     let sampleDraft = null;
+    let previousWarehouse = null;
+    let sampleNext = 1;
+    let artNext = {};
+    let batchNext = 1;
     let outputReplacementRanges = [];
     let outputHighlightText = "";
     let artDraft = null;
@@ -1697,6 +1702,7 @@
       const currentDate = (el.dateInput.value.trim() || getDateCode()).padStart(4, "0").slice(-4);
       const canUndo = Boolean(lastCopyCheckpoint)
         && lastCopyCheckpoint.mode === activeSampleMode
+        && sampleNext === lastCopyCheckpoint.previousIndex + 1
         && lastCopyCheckpoint.dateCode === currentDate
         && lastCopyCheckpoint.calendarDate === getLocalDateValue();
       el.undoCopyBtn.disabled = storageUnavailable || !canUndo;
@@ -1784,6 +1790,7 @@
       el.todayCode.textContent = today;
       el.dateInput.value = dayChanged ? today : (state.dateCode || today);
       el.startInput.value = next;
+      sampleNext = next;
       el.fallbackCode.value = el.fallbackCode.value || "195";
       el.nextCode.textContent = pad2(next);
       sampleCalendarDay = calendarDate;
@@ -1796,12 +1803,56 @@
       if (copyPending) return;
       if (sampleCalendarDay !== getLocalDateValue()) {
         lastCopyCheckpoint = null;
+        previousWarehouse = null;
         syncToday();
         updatePreview();
       }
 
       refreshArtTodayIfNeeded();
       refreshBatchMonthIfNeeded();
+      refreshSharedNumbers();
+    }
+
+    // Observe other tabs without replacing a deliberate manual number or edited output.
+    function refreshSharedNumbers() {
+      if (copyPending || storageUnavailable) return;
+      const saved = getState();
+      if (saved.calendarDate === sampleCalendarDay && saved.nextIndex !== sampleNext) {
+        sampleNext = saved.nextIndex;
+        el.startInput.value = sampleNext;
+        el.nextCode.textContent = pad2(sampleNext);
+        lastCopyCheckpoint = null;
+        updateUndoButton();
+        refreshDraft(sampleDraft, el.output, el.outputStatus, updatePreview);
+      }
+      if (artDraft) {
+        const state = getArtState();
+        const globalNo = state.orders[artDraft.period] || 1;
+        const dailyNo = state.dailyOrders[artDraft.date] || 1;
+        if (globalNo !== artNext.globalNo || dailyNo !== artNext.dailyNo) {
+          artNext = { globalNo, dailyNo };
+          el.artGlobalNo.value = globalNo;
+          el.artDailyNo.value = dailyNo;
+          refreshDraft(artDraft, el.artOutput, el.artStatus, updateArtPreview);
+        }
+      }
+      if (batchDraft) {
+        const next = getBatchState().orders?.[batchDraft.key] || 1;
+        if (next !== batchNext) {
+          batchNext = next;
+          el.batchOrderNo.value = next;
+          refreshDraft(batchDraft, el.batchOutput, el.batchStatus, updateBatchPreview);
+        }
+      }
+    }
+
+    function refreshDraft(draft, output, status, render) {
+      if (!draft || draft.copied) return;
+      if (output.value === draft.generatedText) render();
+      else {
+        draft.stale = true;
+        setStatus(status, "其他页面已更新编号。手改内容已保留，请核对编号后重新生成。", true);
+      }
     }
 
     function scheduleMorningCheck() {
@@ -2589,6 +2640,7 @@
 
     function handleSampleInput(event) {
       sampleInputRevision++;
+      previousWarehouse = null;
       const pasted = event.inputType === "insertFromPaste" || event.inputType === "insertFromPasteAsQuotation";
       const block = parseBlocks(el.input.value)[0];
       const name = block ? extractCustomer(block).name : "";
@@ -2735,6 +2787,7 @@
       }
       const dateCode = (el.dateInput.value.trim() || getDateCode()).padStart(4, "0").slice(-4);
       const draft = sampleDraft || (sampleDraft = { mode: activeSampleMode, dateCode, calendarDate: getLocalDateValue(), start: Math.max(1, Math.trunc(el.startInput.valueAsNumber) || 1), copied: false });
+      if (draft.stale) return;
       await copyWithCommit(el.output.value, el.outputStatus, () => {
         if (draft.copied) {
           setStatus(el.outputStatus, "已再次复制，编号不变。");
@@ -2745,6 +2798,7 @@
         draft.copied = true;
         lastCopyCheckpoint = { mode: draft.mode, dateCode: draft.dateCode, calendarDate: draft.calendarDate, previousIndex: draft.start };
         if (sampleDraft === draft) {
+          sampleNext = nextIndex;
           el.startInput.value = nextIndex;
           el.nextCode.textContent = pad2(nextIndex);
           setStatus(el.outputStatus, `已复制，下一编号 ${pad2(nextIndex)}。`);
@@ -2754,11 +2808,13 @@
     }
 
     function undoLastCopy() {
+      refreshTodayIfNeeded();
       if (el.undoCopyBtn.disabled || !lastCopyCheckpoint) return;
 
       const checkpoint = lastCopyCheckpoint;
       if (!setState({ dateCode: checkpoint.dateCode, calendarDate: checkpoint.calendarDate, nextIndex: checkpoint.previousIndex }, checkpoint.mode)) return;
       el.startInput.value = checkpoint.previousIndex;
+      sampleNext = checkpoint.previousIndex;
       el.nextCode.textContent = pad2(checkpoint.previousIndex);
       lastCopyCheckpoint = null;
       if (sampleDraft && el.output.value === sampleDraft.generatedText) {
@@ -2794,7 +2850,32 @@
       const isNingboSample = tool === "ningbo" || tool === "sample";
       const isSample = isNingboSample || isOtherSample;
 
-      if (isSample) activeSampleMode = isOtherSample ? "other" : "ningbo";
+      const changingWarehouse = isSample && activeSampleMode !== tool;
+      if (changingWarehouse) {
+        const returning = previousWarehouse;
+        previousWarehouse = {
+          draft: sampleDraft, text: el.output.value, ranges: outputReplacementRanges,
+          code: el.fallbackCode.value, date: el.dateInput.value, start: el.startInput.value,
+          next: sampleNext, status: el.outputStatus.textContent, warn: el.outputStatus.classList.contains("warn")
+        };
+        activeSampleMode = tool;
+        syncToday();
+        if (returning?.draft?.calendarDate === sampleCalendarDay && returning.code === el.fallbackCode.value) {
+          sampleDraft = returning.draft;
+          el.dateInput.value = returning.date;
+          setSampleOutput(returning.text, returning.ranges);
+          setStatus(el.outputStatus, returning.status, returning.warn);
+          if (returning.next === sampleNext) {
+            el.startInput.value = returning.start;
+            el.nextCode.textContent = pad2(returning.start);
+          } else {
+            refreshDraft(sampleDraft, el.output, el.outputStatus, updatePreview);
+            if (sampleDraft.copied) setStatus(el.outputStatus, `已复制，下一编号 ${pad2(sampleNext)}。`);
+          }
+        } else {
+          updatePreview();
+        }
+      }
 
       el.sampleTool.classList.toggle("active", isSample);
       el.artTool.classList.toggle("active", isArt);
@@ -2820,11 +2901,11 @@
             : "粘贴客户寄样信息，生成宁波仓使用的数字备注格式。";
 
       if (isSample) {
-        syncToday();
+        refreshTodayIfNeeded();
         syncNumberPicker();
         syncSampleLabelControls();
         updateUndoButton();
-        updatePreview();
+        syncOutputHighlightLayout();
       }
 
       if (isArt) refreshArtTodayIfNeeded();
@@ -2869,6 +2950,7 @@
       el.artMonth.value = sequence.month;
       el.artGlobalNo.value = sequence.globalNo;
       el.artDailyNo.value = sequence.dailyNo;
+      artNext = { globalNo: sequence.globalNo, dailyNo: sequence.dailyNo };
       el.artDate.value = sequence.today;
       artCalendarDay = sequence.today;
       setArtState({
@@ -2895,6 +2977,7 @@
       el.artMonth.value = Number(date.slice(5, 7));
       el.artGlobalNo.value = Math.max(1, Number(state.orders[date.slice(0, 7)]) || 1);
       el.artDailyNo.value = Math.max(1, Number(state.dailyOrders[date]) || 1);
+      artNext = { globalNo: el.artGlobalNo.valueAsNumber, dailyNo: el.artDailyNo.valueAsNumber };
       updateArtPreview();
     }
 
@@ -2931,7 +3014,7 @@
       ].join("\n");
 
       const date = el.artDate.value || getLocalDateValue();
-      artDraft = { date, month, period: `${date.slice(0, 4)}-${pad2(month)}`, globalNo, dailyNo, copied: false };
+      artDraft = { date, month, period: `${date.slice(0, 4)}-${pad2(month)}`, globalNo, dailyNo, copied: false, generatedText: el.artOutput.value };
 
       const monthMismatch = month !== Number(date.slice(5, 7));
       setStatus(el.artStatus, monthMismatch ? "订单月份与打样日期不一致，请核对后再复制。"
@@ -2964,6 +3047,7 @@
       }
 
       const draft = artDraft;
+      if (draft.stale) return;
       if (draft.month !== Number(draft.date.slice(5, 7))) {
         setStatus(el.artStatus, "订单月份与打样日期不一致，未复制或递增编号。", true);
         return;
@@ -2988,6 +3072,7 @@
         });
         draft.copied = true;
         if (artDraft === draft) {
+          artNext = { globalNo: nextGlobalNo, dailyNo: nextDailyNo };
           el.artGlobalNo.value = nextGlobalNo;
           el.artDailyNo.value = nextDailyNo;
           setStatus(el.artStatus, `已复制，下一打样编号 ${String(nextGlobalNo).padStart(3, "0")}，当天第 ${pad2(nextDailyNo)} 单。`);
@@ -3139,7 +3224,7 @@
       }
 
       el.batchOutput.value = formatBatchOrder(month, orderNo, entries);
-      batchDraft = { month, key: getBatchMonthKey(month), orderNo, copied: false };
+      batchDraft = { month, key: getBatchMonthKey(month), orderNo, copied: false, generatedText: el.batchOutput.value };
       el.batchStatus.classList.remove("warn");
     }
 
@@ -3152,6 +3237,7 @@
       batchCalendarPeriod = getArtPeriod(now);
       el.batchMonth.value = month;
       el.batchOrderNo.value = Math.max(1, Number(storedNo) || 1);
+      batchNext = el.batchOrderNo.valueAsNumber;
       updateBatchPreview();
     }
 
@@ -3179,6 +3265,7 @@
       }
 
       const draft = batchDraft;
+      if (draft.stale) return;
       await copyWithCommit(text, el.batchStatus, () => {
         if (draft.copied) {
           setStatus(el.batchStatus, "已再次复制，编号不变。");
@@ -3189,6 +3276,7 @@
         setBatchState({ ...state, orders: { ...state.orders, [draft.key]: nextOrderNo } });
         draft.copied = true;
         if (batchDraft === draft) {
+          batchNext = nextOrderNo;
           el.batchOrderNo.value = nextOrderNo;
           setStatus(el.batchStatus, `已复制，下一打样单号 ${String(nextOrderNo).padStart(3, "0")}。`);
         }
@@ -3196,6 +3284,7 @@
     }
 
     function clearAll() {
+      previousWarehouse = null;
       sampleInputRevision++;
       manualSampleCode = "";
       sampleInputName = "";
@@ -3259,6 +3348,7 @@
       const month = Math.min(12, Math.max(1, Math.trunc(el.batchMonth.valueAsNumber) || new Date().getMonth() + 1));
       const state = getBatchState();
       el.batchOrderNo.value = Math.max(1, Number(state.orders?.[getBatchMonthKey(month)]) || 1);
+      batchNext = el.batchOrderNo.valueAsNumber;
       updateBatchPreview();
     });
 
@@ -3280,6 +3370,7 @@
       const year = (el.artDate.value || getLocalDateValue()).slice(0, 4);
       const month = Math.min(12, Math.max(1, Number(el.artMonth.value) || new Date().getMonth() + 1));
       el.artGlobalNo.value = Math.max(1, Number(state.orders[`${year}-${pad2(month)}`]) || 1);
+      artNext.globalNo = el.artGlobalNo.valueAsNumber;
       updateArtPreview();
     });
     el.artDate.addEventListener("input", loadArtDateSequence);
@@ -3288,6 +3379,7 @@
       if (!document.hidden) refreshTodayIfNeeded();
     });
     window.addEventListener("focus", refreshTodayIfNeeded);
+    window.addEventListener("storage", refreshSharedNumbers);
     window.addEventListener("pageshow", refreshTodayIfNeeded);
     scheduleMorningCheck();
 
