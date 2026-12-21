@@ -1192,6 +1192,12 @@
     @media (max-width: 720px), (pointer: coarse) {
       /* Smaller form text causes iPhone Safari to zoom on focus. */
       input, select, textarea { font-size: 16px; }
+      #artDate {
+        -webkit-appearance: none;
+        appearance: none;
+        min-width: 0;
+        box-sizing: border-box;
+      }
       .input-actions { display: flex; justify-content: flex-end; padding: 8px 16px; }
       .input-actions button { width: 132px; color: var(--accent-strong); }
       .input-actions button[data-feedback="success"],
@@ -2843,6 +2849,7 @@
         pastePending = false;
         setClipboardFeedback(el.pasteBtn, "error", "重新粘贴");
       }
+      const resetScroll = activeToolName && window.matchMedia("(max-width: 720px)").matches;
       activeToolName = tool;
       const isArt = tool === "art";
       const isBatch = tool === "batch";
@@ -2910,6 +2917,7 @@
 
       if (isArt) refreshArtTodayIfNeeded();
       if (isBatch) refreshBatchMonthIfNeeded();
+      if (resetScroll) window.scrollTo(0, 0);
 
       writeStoredValue("activeSampleTool", tool);
     }
